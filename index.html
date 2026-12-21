@@ -200,6 +200,30 @@ const DEFAULT_ALIASES = (() => {
   ["желток", "желтка", "желтки", "желтков", "яичный желток", "яичного желтка", "яичных желтка", "яичных желтков"].forEach(k => a[k] = { to: "яйца", part: "желток" });
   return a;
 })();
+const CHICKEN = "курица целая";
+const CHICKEN_CUTS = {
+  "филе": { name: "Куриное филе", y: 0.22, words: ["курица", "курицы", "курицу", "куриное филе", "филе куриное", "филе курицы", "куриная грудка", "грудка куриная", "куриной грудки", "куриные грудки", "филе"] },
+  "бедро": { name: "Куриные бёдра", y: 0.17, words: ["бедро", "бедра", "бёдра", "бедро куриное", "куриное бедро", "куриные бедра", "куриные бёдра", "бедрышки", "филе бедра", "куриные бедрышки"] },
+  "голень": { name: "Куриные голени", y: 0.12, words: ["голень", "голени", "голень куриная", "куриная голень", "куриные голени", "голяшки"] },
+  "крылья": { name: "Куриные крылья", y: 0.10, words: ["крылья", "крылышки", "крыло", "куриные крылья", "куриные крылышки"] },
+  "суп": { name: "Суповой набор", y: 0.25, words: ["суповой набор", "курица на суп", "каркас", "куриный каркас", "суповой набор куриный"] },
+};
+function migrateCuts(d) {
+  d.products[CHICKEN] = { name: "Курица целая", yields: Object.fromEntries(Object.entries(CHICKEN_CUTS).map(([p, c]) => [p, c.y])), fromWhole: {}, ...(d.products[CHICKEN] || {}) };
+  for (const [part, c] of Object.entries(CHICKEN_CUTS)) {
+    const pk = CHICKEN + "|" + part;
+    d.products[pk] = { name: c.name, ...(d.products[pk] || {}) };
+    for (const w of c.words) {
+      if (d.aliases[w]) continue;
+      if (d.products[w]) {
+        d.products[pk] = { ...d.products[pk], ...d.products[w], name: c.name };
+        for (const m of ["done", "home", "adj", "actual"]) if (d.shop[m][w] != null) { d.shop[m][pk] = d.shop[m][w]; delete d.shop[m][w]; }
+        delete d.products[w];
+      }
+      d.aliases[w] = { to: CHICKEN, part };
+    }
+  }
+}
 function resolve(d, k) {
   let part = null;
   for (let i = 0; i < 6 && d.aliases[k]; i++) { const a = d.aliases[k]; if (a.part) part = a.part; k = a.to; }
@@ -231,6 +255,7 @@ function normalize(d) {
   d.shop ||= {}; d.shop.done ||= {}; d.shop.adj ||= {}; d.shop.extras ||= []; d.shop.home ||= {}; d.shop.actual ||= {};
   d.ecats ||= Object.keys(ECATS); d.cur ??= "";
   if (!d.aliases) { d.aliases = clone(DEFAULT_ALIASES); d.products["яйца"] = { name: "Яйца", ...(d.products["яйца"] || {}), ask: true }; }
+  if (!d.cutsV) { d.cutsV = 1; migrateCuts(d); }
   return d;
 }
 
@@ -267,6 +292,7 @@ const OPS = {
     if (!d.products[to]) d.products[to] = { name: toName || cap(to) };
   },
   unalias(d, k) { delete d.aliases[k]; },
+  cutSet(d, k, patch) { d.products[k] = { ...(d.products[k] || { name: cap(k) }), ...patch }; },
   ask(d, k, name, v) { const pr = d.products[k] = { ...(d.products[k] || {}), name }; v ? (pr.ask = true) : delete pr.ask; },
   addCat(d, c) { if (!d.ecats.includes(c)) d.ecats.push(c); },
 };
@@ -291,18 +317,37 @@ function shoppingList(d) {
     for (const it of parseIngr(r.text).items) {
       const { k, part } = resolve(d, key(it.name));
       let e = map.get(k);
-      if (!e) map.set(k, e = { k, name: (d.products[k] && d.products[k].name) || (k === key(it.name) ? it.name : cap(k)), whole: 0, parts: {}, unit: it.unit, from: [] });
+      if (!e) map.set(k, e = { k, name: (d.products[k] && d.products[k].name) || (k === key(it.name) ? it.name : cap(k)), whole: 0, parts: {}, pfrom: {}, unit: it.unit, from: [] });
       const q = it.qty * (r.times || 1);
       if (e.unit !== it.unit) e.mixed = true;
       else if (part) e.parts[part] = (e.parts[part] || 0) + q;
       else e.whole += q;
       if (!e.from.includes(r.name)) e.from.push(r.name);
+      if (part) { const f = e.pfrom[part] ||= []; if (!f.includes(r.name)) f.push(r.name); }
     }
   }
-  const list = [...map.values()].map(e => {
-    e.need = e.whole + Math.max(0, ...Object.values(e.parts));
-    e.partsNote = Object.keys(e.parts).length
-      ? [e.whole ? `целых ${trimNum(e.whole)}` : "", ...Object.entries(e.parts).map(([n, q]) => `${n} ${trimNum(q)}`)].filter(Boolean).join(", ") : "";
+  const items = [];
+  for (const e of map.values()) {
+    const pr = d.products[e.k] || {}, Y = pr.yields;
+    if (!Y) {
+      e.need = e.whole + Math.max(0, ...Object.values(e.parts));
+      e.partsNote = Object.keys(e.parts).length
+        ? [e.whole ? `целых ${trimNum(e.whole)}` : "", ...Object.entries(e.parts).map(([n, q]) => `${n} ${trimNum(q)}`)].filter(Boolean).join(", ") : "";
+      items.push(e); continue;
+    }
+    const fw = pr.fromWhole || {}, wparts = {};
+    for (const [part, q] of Object.entries(e.parts)) {
+      if (fw[part] && Y[part] > 0) { wparts[part] = q; continue; }
+      const pk = e.k + "|" + part;
+      items.push({ k: pk, name: (d.products[pk] || {}).name || `${cap(part)} (${e.name})`, unit: e.unit, from: e.pfrom[part], need: q, partsNote: "", cutOf: e.k, part });
+    }
+    if (e.whole || Object.keys(wparts).length) {
+      const from = new Set(e.whole ? e.from.filter(n => !Object.values(e.pfrom).flat().includes(n)) : []);
+      Object.keys(wparts).forEach(p => e.pfrom[p].forEach(n => from.add(n)));
+      items.push({ ...e, from: [...from], need: e.whole + Math.max(0, ...Object.entries(wparts).map(([p, q]) => q / Y[p] * 1.1)), partsNote: "с запасом 10%", yields: Y, wparts });
+    }
+  }
+  const list = items.map(e => {
     const pr = d.products[e.k] || {}, h = d.shop.home[e.k];
     const p = pr.ask && pr.price ? { ...pr.price, loose: true } : pr.price;
     const home = pr.staple || h === "all" ? e.need : Math.min(e.need, h || 0);
@@ -312,7 +357,15 @@ function shoppingList(d) {
     let cost = plan.cost;
     if (act.qty != null && p && p.unit === e.unit) cost = act.qty / p.amount * p.price;
     if (act.paid != null) cost = act.paid;
-    return { ...e, p, ask: !!pr.ask, staple: !!pr.staple, home, buy, has, plan, ...plan, take: act.qty ?? plan.take, cost, act,
+    let yieldRows = null;
+    if (e.yields) {
+      const w = has ? 0 : (act.qty ?? plan.take);
+      yieldRows = Object.entries(e.wparts).map(([part, q]) => {
+        const out = w * e.yields[part];
+        return { part, name: (d.products[e.k + "|" + part] || {}).name || cap(part), need: q, out, st: out >= q * 1.1 ? "ok" : out >= q - 1e-9 ? "tight" : "short" };
+      });
+    }
+    return { ...e, p, ask: !!pr.ask, staple: !!pr.staple, home, buy, has, plan, ...plan, take: act.qty ?? plan.take, cost, act, yieldRows,
       state: d.shop.done[e.k] || 0 };
   });
   return list.sort((a, b) => a.has - b.has || (a.state > 0) - (b.state > 0) || a.name.localeCompare(b.name, "ru"));
@@ -321,7 +374,10 @@ function shoppingList(d) {
 function recipeCost(d, r) {
   let sum = 0, partial = false;
   for (const it of parseIngr(r.text).items) {
-    const pr = d.products[resolve(d, key(it.name)).k], p = pr && pr.price;
+    const rs = resolve(d, key(it.name));
+    let pr = d.products[rs.k];
+    if (pr && pr.yields && rs.part && !(pr.fromWhole || {})[rs.part]) pr = d.products[rs.k + "|" + rs.part];
+    const p = pr && pr.price;
     if (p && p.unit === it.unit) sum += it.qty / p.amount * p.price; else partial = true;
   }
   return { sum, partial };
@@ -531,6 +587,11 @@ function shopRow(x) {
   if (x.home > 0) notes.push(`нужно ${fmtQty(x.need, x.unit)}, дома ${fmtQty(x.home, x.unit)}`);
   else if (x.packs != null || x.act.qty != null || x.cost == null) notes.push(`нужно ${fmtQty(x.need, x.unit)}`);
   if (x.partsNote) notes.push(x.partsNote);
+  if (x.yieldRows) {
+    const short = x.yieldRows.filter(r => r.st === "short");
+    notes.push(x.yieldRows.map(r => `${r.name.toLowerCase()} ${r.st === "ok" ? "✓" : r.st === "tight" ? "⚠ впритык" : "✗"}`).join(", "));
+    if (short.length) notes.push("не хватит: " + short.map(r => `${r.name.toLowerCase()} ~${fmtQty(Math.ceil(r.need - r.out), x.unit)}`).join(", "));
+  }
   if (x.act.paid != null) notes.push("по чеку");
   if (x.state === 2) notes.push("в тратах");
   notes.push(x.from.join(", "));
@@ -691,6 +752,7 @@ function catalogItem(k) {
   if (!unit) for (const r of data.recipes) { const i = parseIngr(r.text).items.find(uses); if (i) { unit = i.unit; break; } }
   return {
     k, name: nameOf(data, k), unit: unit || "г", need: 0, partsNote: "", act: {}, catalog: true,
+    ...(k.includes("|") && data.products[k.split("|")[0]] ? { cutOf: k.split("|")[0], part: k.split("|")[1] } : {}),
     from: data.recipes.filter(r => parseIngr(r.text).items.some(uses)).map(r => r.name),
     p: pr.ask && pr.price ? { ...pr.price, loose: true } : pr.price, ask: !!pr.ask, staple: !!pr.staple,
   };
@@ -704,6 +766,9 @@ function sheetProduct(k, back) {
   let unit = p0 && U !== "шт" && (p0.loose || p0.amount >= 1000 && p0.amount % 100 === 0) ? units[1] : units[0];
   let loose = p0 ? p0.loose : false, adj = data.shop.adj[k] ?? null, staple = x.staple, ask = x.ask;
   const names = Object.entries(data.aliases).filter(([, a]) => a.to === k);
+  const cutParent = x.cutOf ? data.products[x.cutOf] : null;
+  const cutPr = (data.products[k] || {}).yields ? data.products[k] : null;
+  let src = cutParent && (cutParent.fromWhole || {})[x.part] ? "whole" : "sep";
   const h = data.shop.home[k];
   let homeMode = staple || h === "all" ? "all" : h ? "part" : "none";
   const amountVal = p0 ? (p0.loose ? (U === "шт" ? "" : "1") : trimNum(big(unit) ? p0.amount / 1000 : p0.amount)) : "";
@@ -711,6 +776,8 @@ function sheetProduct(k, back) {
     ${x.catalog
       ? `<div class="note" style="margin-top:0">${x.from.length ? `В рецептах: ${esc(x.from.join(", "))}` : "Пока нет ни в одном рецепте"}<br><span class="sub">Сейчас не в списке покупок</span></div>`
       : `<div class="note" style="margin-top:0">Нужно по рецептам: <b>${fmtQty(x.need, U)}</b>${x.partsNote ? ` <span class="sub">(${esc(x.partsNote)})</span>` : ""}<br><span class="sub">${esc(x.from.join(", "))}</span></div>`}
+    ${cutParent ? `<label class="f">🔪 Откуда берёшь</label>
+      <div class="seg" id="cut-src"><button data-m="sep">🛒 Отдельно</button><button data-m="whole">🐔 Из «${esc(cutParent.name)}»</button></div>` : ""}
     <div ${x.catalog ? "hidden" : ""}>
     <label class="f">🏠 Дома уже есть</label>
     <div class="seg" id="h-mode"><button data-m="none">Нет</button><button data-m="part">Немного</button><button data-m="all">Хватает</button></div>
@@ -740,6 +807,16 @@ function sheetProduct(k, back) {
       </div>
     </div>
     <div id="total"></div>
+    ${cutPr ? `<label class="f">🔪 Какие части брать из целой</label>
+      <div class="preview" id="cut-tbl">${Object.entries(cutPr.yields).map(([part, y]) => {
+        const row = (x.yieldRows || []).find(r => r.part === part);
+        return `<div style="align-items:center"><label style="display:flex;gap:10px;align-items:center;flex:1">
+            <input type="checkbox" data-fw="${esc(part)}" ${(cutPr.fromWhole || {})[part] ? "checked" : ""} style="width:20px;height:20px;accent-color:var(--accent)">
+            <span>${esc((data.products[k + "|" + part] || {}).name || cap(part))}${row ? `<br><span class="sub">нужно ${fmtQty(row.need, U)} → выйдет ~${fmtQty(Math.round(row.out), U)} ${row.st === "ok" ? "✓" : row.st === "tight" ? "⚠" : "✗"}</span>` : ""}</span></label>
+          <span style="white-space:nowrap"><input class="inp" data-yp="${esc(part)}" inputmode="decimal" value="${trimNum(y * 100)}" style="width:62px;padding:6px 8px;text-align:right"> %</span></div>`;
+      }).join("")}</div>
+      <div class="sub" style="margin:6px 4px">Галочка — часть берёшь из целой курицы, без галочки — покупаешь отдельно. % — сколько части выходит из тушки (средние значения, поправь под себя).</div>
+      ${(x.yieldRows || []).some(r => r.st === "short") ? `<button class="btn ghost" id="cut-add">＋ Докупить нехватку отдельно</button>` : ""}` : ""}
     <label class="f">🔗 Другие названия этого продукта</label>
     <div id="al-list">${names.length ? Object.entries(names.reduce((g, [a, v]) => ((g[v.part || ""] ||= []).push(a), g), {})).map(([part, list]) =>
       `<div class="sub" style="margin:6px 4px 4px">${part ? `Часть «${esc(part)}»` : "То же самое"}</div>
@@ -778,7 +855,7 @@ function sheetProduct(k, back) {
         html += `<div><span>Возьмёшь</span><span>${np.loose ? "" : `<span class="stepper"><button data-s="-1">−</button><span>${c.packs}</span><button data-s="1">+</button></span> уп. · `}<b>${fmtQty(c.take, U)}</b></span></div>
           <div><span>По плану</span><b>${money(c.cost)}</b></div>
           ${!np.loose && adj != null && adj !== auto.packs ? `<div><span class="sub">авто: ${auto.packs} уп.</span><button style="color:var(--accent)" data-s="0">вернуть</button></div>` : ""}`;
-      } else html += `<div class="sub">Например: <b>3.5</b> за <b>180 г</b> или <b>8</b> за <b>1 кг</b></div>`;
+      } else html += `<div class="sub"><span>Например: <b>3.5</b> за <b>180 г</b> или <b>8</b> за <b>1 кг</b></span></div>`;
       $("#p-res").innerHTML = html + `</div>`;
       const aq = parseAmt(val("a-qty"), U), paid = num(val("a-paid"));
       const fin = paid != null ? paid : aq != null && np ? aq / np.amount * np.price : null;
@@ -795,6 +872,29 @@ function sheetProduct(k, back) {
       mutate("unalias", b.dataset.un); b.remove(); haptic("light");
     });
     $("#al-merge").onclick = () => { const b = sheetBack; closeSheet(true); sheetMerge(k, x.name, b); };
+    const cs = $("#cut-src");
+    const drawSrc = () => cs && cs.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.m === src));
+    drawSrc();
+    if (cs) cs.addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (!b) return; src = b.dataset.m; haptic("sel"); drawSrc(); });
+    const ca = $("#cut-add");
+    if (ca) ca.onclick = () => {
+      x.yieldRows.filter(r => r.st === "short").forEach(r =>
+        mutate("extraSave", { id: uid(), name: `${r.name} ~${fmtQty(Math.ceil(r.need - r.out), U)}`, amount: null, cat: "Продукты", done: false }));
+      haptic("medium"); ca.textContent = "✓ Добавлено в «Другое»"; ca.disabled = true;
+    };
+    const saveCuts = () => {
+      if (cutParent) {
+        const fw = { ...(cutParent.fromWhole || {}) };
+        if (!!fw[x.part] !== (src === "whole")) mutate("cutSet", x.cutOf, { fromWhole: { ...fw, [x.part]: src === "whole" } });
+      }
+      if (cutPr) {
+        const fw = {}, ys = {};
+        document.querySelectorAll("[data-fw]").forEach(i => fw[i.dataset.fw] = i.checked);
+        document.querySelectorAll("[data-yp]").forEach(i => { const v = num(i.value); ys[i.dataset.yp] = v > 0 ? v / 100 : cutPr.yields[i.dataset.yp]; });
+        if (JSON.stringify(fw) !== JSON.stringify({ ...Object.fromEntries(Object.keys(cutPr.yields).map(p => [p, false])), ...(cutPr.fromWhole || {}) })
+          || JSON.stringify(ys) !== JSON.stringify(cutPr.yields)) mutate("cutSet", k, { fromWhole: fw, yields: ys });
+      }
+    };
     $("#p-unit").addEventListener("change", () => {
       unit = $("#p-unit").value;
       if (big(unit) && (!val("p-amount") || val("p-amount") === "1")) { loose = true; $("#p-amount").value = "1"; }
@@ -814,6 +914,7 @@ function sheetProduct(k, back) {
       if (np && !ask && JSON.stringify(np) !== JSON.stringify(x.p || null)) mutate("priceSet", k, x.name, np);
       if (ask !== x.ask) mutate("ask", k, x.name, ask);
       if (staple !== x.staple) mutate("staple", k, x.name, staple);
+      saveCuts();
       if (x.catalog) { haptic("medium"); closeSheet(); return; }
       const hv = staple ? null : homeMode === "all" ? "all" : homeMode === "part" ? (parseAmt(val("h-qty"), U) || null) : null;
       if ((data.shop.home[k] ?? null) !== hv) mutate("shopHome", k, hv);
