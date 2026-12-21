@@ -261,7 +261,21 @@ function normalize(d) {
 
 // Все изменения — сериализуемые операции: их можно переиграть поверх свежих данных при конфликте
 const OPS = {
-  recipeSave(d, r) { const i = d.recipes.findIndex(x => x.id === r.id); i < 0 ? d.recipes.push(r) : (d.recipes[i] = { ...d.recipes[i], ...r }); },
+  // base — как рецепт выглядел, когда его открыли: меняем только то, что правил этот человек.
+  // Если тот же раздел успел поменять другой — сохраняем обе версии, ничего не теряем.
+  recipeSave(d, r, base) {
+    const cur = d.recipes.find(x => x.id === r.id);
+    if (!cur) { d.recipes.push(r); return; }
+    if (!base) { Object.assign(cur, r); return; }
+    const F = ["name", "cat", "text", "notes"];
+    const changed = F.filter(f => r[f] !== base[f]);
+    if (changed.some(f => cur[f] !== base[f] && cur[f] !== r[f])) {
+      const id = r.id + "-v2";
+      if (!d.recipes.some(x => x.id === id)) d.recipes.push({ ...cur, ...Object.fromEntries(F.map(f => [f, r[f]])), id, name: r.name + " (вторая версия)", sel: false, times: 1 });
+      return;
+    }
+    changed.forEach(f => cur[f] = r[f]);
+  },
   recipeDel(d, id) { d.recipes = d.recipes.filter(x => x.id !== id); },
   recipeSel(d, id, sel) { const r = d.recipes.find(x => x.id === id); if (r) { r.sel = sel; if (!sel) r.times = 1; } },
   recipeTimes(d, id, n) { const r = d.recipes.find(x => x.id === id); if (r) r.times = Math.max(1, n); },
@@ -725,7 +739,8 @@ function sheetRecipe(id) {
       if (!name) { $("#r-name").focus(); return; }
       const { isNew, ...rest } = r;
       const text = $("#r-text").value.split("\n").map(l => l.replace(/^(\s*[-•*·]?\s*)(\S)/, (m, a, b) => a + b.toUpperCase())).join("\n");
-      mutate("recipeSave", { ...rest, name: cap(name), cat, text, notes: $("#r-notes").value });
+      mutate("recipeSave", { ...rest, name: cap(name), cat, text, notes: $("#r-notes").value },
+        isNew ? null : { name: r.name, cat: r.cat, text: r.text, notes: r.notes });
       haptic("medium"); closeSheet();
     };
     const del = $("#r-del");
@@ -1070,7 +1085,8 @@ function sheetExtra(id, hint) {
       const name = val("x-name"); if (!name) { $("#x-name").focus(); return; }
       const { isNew, ...rest } = x;
       const amount = num(val("x-amount"));
-      mutate("extraSave", { ...rest, name: cap(name), amount, cat, done: hint ? amount != null : x.done });
+      mutate("extraSave", isNew ? { ...rest, name: cap(name), amount, cat, done: !!hint && amount != null }
+        : { id: x.id, name: cap(name), amount, cat, ...(hint ? { done: amount != null } : {}) });
       closeSheet();
     };
     const del = $("#x-del"); if (del) del.onclick = () => { mutate("extraDel", x.id); closeSheet(); };
@@ -1099,7 +1115,8 @@ function sheetExpense(id) {
       if (!name) { $("#e-name").focus(); return; }
       if (amount == null) { $("#e-amount").focus(); return; }
       const { isNew, ...rest } = e;
-      mutate("expenseSave", { ...rest, name: cap(name), amount, cat, date: val("e-date") || today(), t: e.t || Date.now() });
+      const fields = { id: e.id, name: cap(name), amount, cat, date: val("e-date") || today() };
+      mutate("expenseSave", isNew ? { ...rest, ...fields, t: Date.now() } : fields);
       haptic("medium"); closeSheet();
     };
     const del = $("#e-del"); if (del) del.onclick = () => confirmBtn(del, () => { mutate("expenseDel", e.id); closeSheet(); });
