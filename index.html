@@ -155,7 +155,7 @@ const UNITS = {
   "шт": [1, "шт"], "штук": [1, "шт"], "штуки": [1, "шт"], "штука": [1, "шт"],
 };
 const LINE_A = /^\s*[-•*·]?\s*(.+?)\s*[-—–:]?\s*(\d+(?:[.,]\d+)?)\s*([a-zа-яё]*)\.?\s*$/i;
-const LINE_B = /^\s*[-•*·]?\s*(\d+(?:[.,]\d+)?)\s*([a-zа-яё]*)\.?\s+(.+?)\s*$/i;
+const LINE_B = /^\s*[-•*·]?\s*(\d+(?:[.,]\d+)?)\s*([a-zа-яё]*)\.?(?:\s+(.+?))?\s*$/i;
 
 function parseIngr(text) {
   const items = [], bad = [];
@@ -166,8 +166,8 @@ function parseIngr(text) {
     if (m && UNITS[key(m[3])]) { name = m[1]; qty = num(m[2]); u = UNITS[key(m[3])]; }
     else if ((m = line.match(LINE_B))) {
       qty = num(m[1]);
-      if (UNITS[key(m[2])] && m[2]) { u = UNITS[key(m[2])]; name = m[3]; }
-      else { u = [1, "шт"]; name = (m[2] + " " + m[3]).trim(); }
+      if (UNITS[key(m[2])] && m[2] && m[3]) { u = UNITS[key(m[2])]; name = m[3]; }
+      else { u = [1, "шт"]; name = (m[2] + " " + (m[3] || "")).trim(); }
     }
     if (!name || !qty) { bad.push(line); continue; }
     items.push({ name: cap(name.trim()), qty: qty * u[0], unit: u[1] });
@@ -193,11 +193,44 @@ function emptyData() {
     ecats: Object.keys(ECATS),
   };
 }
+const DEFAULT_ALIASES = (() => {
+  const a = {};
+  ["яйцо", "яиц", "яйцо куриное", "яйца куриные"].forEach(k => a[k] = { to: "яйца" });
+  ["белок", "белка", "белки", "белков", "яичный белок", "яичного белка", "яичных белка", "яичных белков"].forEach(k => a[k] = { to: "яйца", part: "белок" });
+  ["желток", "желтка", "желтки", "желтков", "яичный желток", "яичного желтка", "яичных желтка", "яичных желтков"].forEach(k => a[k] = { to: "яйца", part: "желток" });
+  return a;
+})();
+function resolve(d, k) {
+  let part = null;
+  for (let i = 0; i < 6 && d.aliases[k]; i++) { const a = d.aliases[k]; if (a.part) part = a.part; k = a.to; }
+  return { k, part };
+}
+function lev(a, b) {
+  const m = a.length, n = b.length, row = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = row[0]; row[0] = i;
+    for (let j = 1; j <= n; j++) { const t = row[j]; row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = t; }
+  }
+  return row[n];
+}
+const similar = (a, b) => a !== b && a[0] === b[0] && lev(a, b) <= (Math.min(a.length, b.length) >= 6 ? 2 : 1);
+function knownTargets(d) {
+  const s = new Set(Object.keys(d.products).filter(k => !d.aliases[k]));
+  d.recipes.forEach(r => parseIngr(r.text).items.forEach(i => s.add(resolve(d, key(i.name)).k)));
+  return [...s];
+}
+function nameOf(d, k) {
+  if (d.products[k] && d.products[k].name) return d.products[k].name;
+  for (const r of d.recipes) for (const i of parseIngr(r.text).items) if (key(i.name) === k) return i.name;
+  return cap(k);
+}
+
 function normalize(d) {
   d = d || emptyData();
   d.products ||= {}; d.recipes ||= []; d.expenses ||= [];
   d.shop ||= {}; d.shop.done ||= {}; d.shop.adj ||= {}; d.shop.extras ||= []; d.shop.home ||= {}; d.shop.actual ||= {};
   d.ecats ||= Object.keys(ECATS); d.cur ??= "";
+  if (!d.aliases) { d.aliases = clone(DEFAULT_ALIASES); d.products["яйца"] = { name: "Яйца", ...(d.products["яйца"] || {}), ask: true }; }
   return d;
 }
 
@@ -228,6 +261,13 @@ const OPS = {
     d.shop.extras = d.shop.extras.filter(x => !x.done);
   },
   setCur(d, c) { d.cur = c; },
+  alias(d, k, to, part, toName) {
+    if (k === to || resolve(d, to).k === k) return;
+    d.aliases[k] = part ? { to, part } : { to };
+    if (!d.products[to]) d.products[to] = { name: toName || cap(to) };
+  },
+  unalias(d, k) { delete d.aliases[k]; },
+  ask(d, k, name, v) { const pr = d.products[k] = { ...(d.products[k] || {}), name }; v ? (pr.ask = true) : delete pr.ask; },
   addCat(d, c) { if (!d.ecats.includes(c)) d.ecats.push(c); },
 };
 const apply = (d, op) => { const f = OPS[op[0]]; if (f) f(d, ...op.slice(1)); };
@@ -249,15 +289,22 @@ function shoppingList(d) {
   for (const r of d.recipes) {
     if (!r.sel) continue;
     for (const it of parseIngr(r.text).items) {
-      const k = key(it.name);
+      const { k, part } = resolve(d, key(it.name));
       let e = map.get(k);
-      if (!e) map.set(k, e = { k, name: (d.products[k] && d.products[k].name) || it.name, need: 0, unit: it.unit, from: [] });
-      if (e.unit === it.unit) e.need += it.qty * (r.times || 1); else e.mixed = true;
+      if (!e) map.set(k, e = { k, name: (d.products[k] && d.products[k].name) || (k === key(it.name) ? it.name : cap(k)), whole: 0, parts: {}, unit: it.unit, from: [] });
+      const q = it.qty * (r.times || 1);
+      if (e.unit !== it.unit) e.mixed = true;
+      else if (part) e.parts[part] = (e.parts[part] || 0) + q;
+      else e.whole += q;
       if (!e.from.includes(r.name)) e.from.push(r.name);
     }
   }
   const list = [...map.values()].map(e => {
-    const pr = d.products[e.k] || {}, p = pr.price, h = d.shop.home[e.k];
+    e.need = e.whole + Math.max(0, ...Object.values(e.parts));
+    e.partsNote = Object.keys(e.parts).length
+      ? [e.whole ? `целых ${trimNum(e.whole)}` : "", ...Object.entries(e.parts).map(([n, q]) => `${n} ${trimNum(q)}`)].filter(Boolean).join(", ") : "";
+    const pr = d.products[e.k] || {}, h = d.shop.home[e.k];
+    const p = pr.ask && pr.price ? { ...pr.price, loose: true } : pr.price;
     const home = pr.staple || h === "all" ? e.need : Math.min(e.need, h || 0);
     const buy = Math.max(0, e.need - home), has = buy <= 1e-9;
     const plan = has ? { take: 0, cost: 0 } : calc(buy, e.unit, p, d.shop.adj[e.k]);
@@ -265,7 +312,7 @@ function shoppingList(d) {
     let cost = plan.cost;
     if (act.qty != null && p && p.unit === e.unit) cost = act.qty / p.amount * p.price;
     if (act.paid != null) cost = act.paid;
-    return { ...e, p, staple: !!pr.staple, home, buy, has, plan, ...plan, take: act.qty ?? plan.take, cost, act,
+    return { ...e, p, ask: !!pr.ask, staple: !!pr.staple, home, buy, has, plan, ...plan, take: act.qty ?? plan.take, cost, act,
       state: d.shop.done[e.k] || 0 };
   });
   return list.sort((a, b) => a.has - b.has || (a.state > 0) - (b.state > 0) || a.name.localeCompare(b.name, "ru"));
@@ -274,7 +321,7 @@ function shoppingList(d) {
 function recipeCost(d, r) {
   let sum = 0, partial = false;
   for (const it of parseIngr(r.text).items) {
-    const pr = d.products[key(it.name)], p = pr && pr.price;
+    const pr = d.products[resolve(d, key(it.name)).k], p = pr && pr.price;
     if (p && p.unit === it.unit) sum += it.qty / p.amount * p.price; else partial = true;
   }
   return { sum, partial };
@@ -452,7 +499,7 @@ function viewShop() {
   const total = list.reduce((s, x) => s + (x.cost || 0), 0) + ex.reduce((s, x) => s + (x.amount || 0), 0);
   const bought = list.filter(x => x.state).reduce((s, x) => s + (x.cost || 0), 0) + ex.filter(x => x.done).reduce((s, x) => s + (x.amount || 0), 0);
   const toRecord = list.filter(x => x.state === 1).length + ex.filter(x => x.done).length;
-  const noPrice = list.filter(x => x.cost == null).length;
+  const noPrice = list.filter(x => x.cost == null && !x.ask).length;
   const toBuy = list.filter(x => !x.state), done = list.filter(x => x.state);
   return `
     <div class="summary">
@@ -475,12 +522,15 @@ function shopRow(x) {
   if (x.act.qty != null) take = `${fmtQty(x.act.qty, x.unit)} ✎`;
   else if (x.packs != null) take = `${x.packs} уп. · ${fmtQty(x.take, x.unit)}`;
   else take = fmtQty(x.take, x.unit);
-  if (x.cost != null) cost = `<span class="money">${money(x.cost)}</span>`;
+  const est = x.ask && x.act.qty == null && x.act.paid == null;
+  if (x.cost != null) cost = `<span class="money">${est ? "≈" : ""}${money(x.cost)}</span>`;
+  else if (x.ask) cost = `<span class="sub">цена при покупке</span>`;
   else if (x.mismatch) cost = `<span class="pill">⚠ ед. изм.</span>`;
   else cost = `<span class="pill">💰 цена?</span>`;
   const notes = [];
   if (x.home > 0) notes.push(`нужно ${fmtQty(x.need, x.unit)}, дома ${fmtQty(x.home, x.unit)}`);
   else if (x.packs != null || x.act.qty != null || x.cost == null) notes.push(`нужно ${fmtQty(x.need, x.unit)}`);
+  if (x.partsNote) notes.push(x.partsNote);
   if (x.act.paid != null) notes.push("по чеку");
   if (x.state === 2) notes.push("в тратах");
   notes.push(x.from.join(", "));
@@ -584,16 +634,27 @@ function sheetRecipe(id) {
     <button class="btn" id="r-save">Сохранить</button>
     ${r.isNew ? "" : `<button class="btn danger" id="r-del" data-confirm="Точно удалить рецепт?">Удалить рецепт</button>`}`,
   el => {
-    const known = new Set(Object.keys(data.products));
-    data.recipes.forEach(x => x.id !== r.id && parseIngr(x.text).items.forEach(i => known.add(key(i.name))));
     const prev = () => {
       const { items, bad } = parseIngr(val("r-text"));
-      $("#r-prev").innerHTML = (items.map(i => `<div><span><span class="ok">✓</span> ${esc(i.name)} ${known.has(key(i.name)) ? "" : `<span class="tag">новый</span>`}</span><span>${fmtQty(i.qty, i.unit)}</span></div>`).join("")
+      const targets = knownTargets({ ...data, recipes: data.recipes.filter(x => x.id !== r.id) });
+      const known = new Set([...targets, ...Object.keys(data.aliases)]);
+      const label = i => {
+        const ik = key(i.name), rs = resolve(data, ik);
+        if (rs.k !== ik) return `<span class="tag">→ ${esc(nameOf(data, rs.k))}${rs.part ? ` (${esc(rs.part)})` : ""}</span>`;
+        if (known.has(ik)) return "";
+        const sim = targets.find(t => similar(ik, t));
+        return `<span class="tag">новый</span>` + (sim ? `<br><span class="sub">похоже на «${esc(nameOf(data, sim))}»?</span> <button class="chip on" style="padding:2px 10px;font-size:13px" data-al="${esc(ik)}" data-to="${esc(sim)}">Это оно</button>` : "");
+      };
+      $("#r-prev").innerHTML = (items.map(i => `<div><span><span class="ok">✓</span> ${esc(i.name)} ${label(i)}</span><span>${fmtQty(i.qty, i.unit)}</span></div>`).join("")
         + bad.map(b => `<div><span class="warn">⚠ «${esc(b)}» — не в список (нет количества)</span></div>`).join(""))
         || `<div class="sub">Здесь появится, как я понял состав</div>`;
     };
     prev();
     $("#r-text").addEventListener("input", prev);
+    $("#r-prev").addEventListener("click", e => {
+      const b = e.target.closest("[data-al]"); if (!b) return;
+      mutate("alias", b.dataset.al, b.dataset.to, null, nameOf(data, b.dataset.to)); haptic("medium"); prev();
+    });
     $("#r-cats").addEventListener("click", e => { const b = e.target.closest("[data-c]"); if (!b) return; cat = b.dataset.c; $("#r-cats").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === b)); haptic("sel"); });
     $("#r-save").onclick = () => {
       const name = val("r-name");
@@ -628,17 +689,23 @@ function sheetProduct(k) {
   const units = U === "г" ? ["г", "кг"] : U === "мл" ? ["мл", "л"] : ["шт"];
   const big = u => u === "кг" || u === "л";
   let unit = p0 && U !== "шт" && (p0.loose || p0.amount >= 1000 && p0.amount % 100 === 0) ? units[1] : units[0];
-  let loose = p0 ? p0.loose : false, adj = data.shop.adj[k] ?? null, staple = x.staple;
+  let loose = p0 ? p0.loose : false, adj = data.shop.adj[k] ?? null, staple = x.staple, ask = x.ask;
+  const names = Object.entries(data.aliases).filter(([, a]) => a.to === k);
   const h = data.shop.home[k];
   let homeMode = staple || h === "all" ? "all" : h ? "part" : "none";
   const amountVal = p0 ? (p0.loose ? (U === "шт" ? "" : "1") : trimNum(big(unit) ? p0.amount / 1000 : p0.amount)) : "";
   openSheet(esc(x.name), `
-    <div class="note" style="margin-top:0">Нужно по рецептам: <b>${fmtQty(x.need, U)}</b><br><span class="sub">${esc(x.from.join(", "))}</span></div>
+    <div class="note" style="margin-top:0">Нужно по рецептам: <b>${fmtQty(x.need, U)}</b>${x.partsNote ? ` <span class="sub">(${esc(x.partsNote)})</span>` : ""}<br><span class="sub">${esc(x.from.join(", "))}</span></div>
     <label class="f">🏠 Дома уже есть</label>
     <div class="seg" id="h-mode"><button data-m="none">Нет</button><button data-m="part">Немного</button><button data-m="all">Хватает</button></div>
     <div id="h-part" class="inline" style="margin-top:8px"><input class="inp" id="h-qty" inputmode="decimal" placeholder="Сколько есть, напр. 300" value="${h && h !== "all" ? trimNum(h) : ""}"><span>${U}</span></div>
-    <button class="chip" id="h-staple" style="margin-top:8px">📌 Всегда есть дома (не покупать)</button>
+    <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:8px">
+      <button class="chip" id="h-staple">📌 Всегда есть дома</button>
+      <button class="chip" id="h-ask">🧾 Уточнять при покупке</button>
+    </div>
     <div id="buy-block">
+      <div id="ask-note"></div>
+      <div id="price-block">
       <label class="f">💰 Как продаётся</label>
       <div class="seg" id="p-mode"><button data-m="pack">📦 Упаковкой</button><button data-m="loose">⚖️ На развес</button></div>
       <div class="inline" style="margin-top:8px">
@@ -647,17 +714,22 @@ function sheetProduct(k) {
         <input class="inp" id="p-amount" inputmode="decimal" placeholder="${U === "шт" ? "10" : "180"}" value="${amountVal}">
         <select class="inp" id="p-unit" style="flex:0 0 76px">${units.map(u => `<option ${u === unit ? "selected" : ""}>${u}</option>`).join("")}</select>
       </div>
+      </div>
       <div id="p-res"></div>
       <label class="f">✍️ Фактически купил — если вышло не ровно</label>
       <div class="inline"><input class="inp" id="a-qty" inputmode="text" placeholder="напр. 1050 или 520+545" value="${x.act.qty != null ? trimNum(x.act.qty) : ""}"><span>${U}</span></div>
       <div class="inline" style="margin-top:8px"><input class="inp" id="a-paid" inputmode="decimal" placeholder="или сумма по чеку" value="${x.act.paid ?? ""}"></div>
     </div>
     <div id="total"></div>
+    <label class="f">🔗 Другие названия этого продукта</label>
+    <div class="chips" id="al-list" style="flex-wrap:wrap">${names.map(([a, v]) => `<button class="chip" data-un="${esc(a)}">${esc(a)}${v.part ? ` · ${esc(v.part)}` : ""} ✕</button>`).join("") || `<span class="sub" style="padding:4px">нет</span>`}</div>
+    <button class="btn ghost" id="al-merge">Объединить с другим продуктом…</button>
     <div style="height:14px"></div>
     <button class="btn" id="p-save">Сохранить</button>
     ${x.p ? `<button class="btn danger" id="p-clear">Удалить цену</button>` : ""}`,
   () => {
     const readPrice = () => {
+      if (ask) return p0 ? { ...p0, loose: true } : null;
       const price = num(val("p-price")); let am = num(val("p-amount"));
       unit = $("#p-unit").value;
       if (loose && am == null) am = 1;
@@ -669,6 +741,9 @@ function sheetProduct(k) {
       $("#h-mode").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.m === (staple ? "all" : homeMode)));
       $("#h-part").hidden = staple || homeMode !== "part";
       $("#h-staple").classList.toggle("on", staple);
+      $("#h-ask").classList.toggle("on", ask);
+      $("#price-block").hidden = ask;
+      $("#ask-note").innerHTML = ask ? `<div class="note">🧾 Сколько взял и за сколько — впишешь, когда отметишь покупку.${p0 ? `<br><span class="sub">Прошлый раз: ${fmtQty(p0.amount, U)} за ${money(p0.price)}</span>` : ""}</div>` : "";
       $("#p-mode").querySelectorAll("button").forEach(b => b.classList.toggle("on", (b.dataset.m === "loose") === loose));
       const buy = Math.max(0, x.need - homeQty());
       $("#buy-block").hidden = buy <= 1e-9;
@@ -691,6 +766,12 @@ function sheetProduct(k) {
     ["h-qty", "p-price", "p-amount", "a-qty", "a-paid"].forEach(id => $("#" + id).addEventListener("input", upd));
     $("#h-mode").addEventListener("click", e => { const b = e.target.closest("[data-m]"); if (!b) return; homeMode = b.dataset.m; staple = false; haptic("sel"); upd(); if (homeMode === "part") $("#h-qty").focus(); });
     $("#h-staple").onclick = () => { staple = !staple; haptic("sel"); upd(); };
+    $("#h-ask").onclick = () => { ask = !ask; haptic("sel"); upd(); };
+    $("#al-list").addEventListener("click", e => {
+      const b = e.target.closest("[data-un]"); if (!b) return;
+      mutate("unalias", b.dataset.un); b.remove(); haptic("light");
+    });
+    $("#al-merge").onclick = () => { closeSheet(); sheetMerge(k, x.name); };
     $("#p-unit").addEventListener("change", () => {
       unit = $("#p-unit").value;
       if (big(unit) && (!val("p-amount") || val("p-amount") === "1")) { loose = true; $("#p-amount").value = "1"; }
@@ -707,11 +788,12 @@ function sheetProduct(k) {
     $("#p-save").onclick = () => {
       if (val("a-qty") && parseAmt(val("a-qty"), U) == null) { $("#a-qty").focus(); return; }
       const np = readPrice();
-      if (np && JSON.stringify(np) !== JSON.stringify(x.p || null)) mutate("priceSet", k, x.name, np);
+      if (np && !ask && JSON.stringify(np) !== JSON.stringify(x.p || null)) mutate("priceSet", k, x.name, np);
+      if (ask !== x.ask) mutate("ask", k, x.name, ask);
       if (staple !== x.staple) mutate("staple", k, x.name, staple);
       const hv = staple ? null : homeMode === "all" ? "all" : homeMode === "part" ? (parseAmt(val("h-qty"), U) || null) : null;
       if ((data.shop.home[k] ?? null) !== hv) mutate("shopHome", k, hv);
-      const av = np && !np.loose ? adj : null;
+      const av = np && !np.loose && !ask ? adj : null;
       if ((data.shop.adj[k] ?? null) !== av) mutate("shopAdj", k, av);
       const aq = parseAmt(val("a-qty"), U), paid = num(val("a-paid"));
       const act = aq != null || paid != null ? { qty: aq, paid } : null;
@@ -723,6 +805,69 @@ function sheetProduct(k) {
     };
     const clr = $("#p-clear");
     if (clr) clr.onclick = () => { mutate("priceSet", k, x.name, null); mutate("shopAdj", k, null); closeSheet(); };
+  });
+}
+
+function sheetBuy(k) {
+  const x = shoppingList(data).find(i => i.k === k);
+  if (!x) return;
+  openSheet(esc(x.name), `
+    <div class="note" style="margin-top:0">Нужно: <b>${fmtQty(x.buy, x.unit)}</b>${x.p ? `<br><span class="sub">Прошлый раз: ${fmtQty(x.p.amount, x.unit)} за ${money(x.p.price)}</span>` : ""}</div>
+    <label class="f">Сколько взял</label>
+    <div class="inline"><input class="inp" id="b-qty" inputmode="${x.unit === "шт" ? "numeric" : "text"}" placeholder="${x.unit === "шт" ? "например 30" : "например 1050 или 520+545"}"><span>${x.unit}</span></div>
+    <label class="f">Сколько заплатил за всё</label>
+    <input class="inp" id="b-paid" inputmode="decimal" placeholder="0.00">
+    <div style="height:14px"></div>
+    <button class="btn" id="b-ok">Готово ✓</button>
+    <button class="btn ghost" id="b-skip">Отметить без цены</button>`,
+  () => {
+    $("#b-ok").onclick = () => {
+      const q = parseAmt(val("b-qty"), x.unit), paid = num(val("b-paid"));
+      if (q == null) return $("#b-qty").focus();
+      if (paid == null) return $("#b-paid").focus();
+      mutate("shopActual", k, { qty: q, paid });
+      mutate("priceSet", k, x.name, { price: paid, amount: q, unit: x.unit, loose: true });
+      mutate("shopDone", k, 1);
+      haptic("medium"); closeSheet();
+    };
+    $("#b-skip").onclick = () => { mutate("shopDone", k, 1); closeSheet(); };
+    setTimeout(() => $("#b-qty").focus(), 250);
+  });
+}
+
+function sheetMerge(k, name) {
+  const cands = knownTargets(data).filter(t => t !== k);
+  let part = false;
+  openSheet(`Объединить «${esc(name)}»`, `
+    <div class="seg" id="m-mode"><button data-m="same" class="on">Тот же продукт</button><button data-m="part">Часть продукта</button></div>
+    <div class="sub" id="m-hint" style="margin:8px 4px">Например: «Яйцо» и «Яйца», «Томаты» и «Помидоры»</div>
+    <div id="m-part" hidden><label class="f">Какая это часть</label><input class="inp" id="m-pname" value="${esc(name.toLowerCase())}" placeholder="белок, сок, цедра…"></div>
+    <label class="f">С каким продуктом</label>
+    <input class="search" id="m-q" placeholder="🔍 Найти">
+    <div class="card" id="m-list"></div>`,
+  () => {
+    const draw = () => {
+      const q = key(val("m-q"));
+      const list = cands.filter(c => !q || c.includes(q)).sort((a, b) => similar(k, b) - similar(k, a) || nameOf(data, a).localeCompare(nameOf(data, b), "ru"));
+      $("#m-list").innerHTML = list.map(c => `<div class="row" data-to="${esc(c)}" style="cursor:pointer"><div class="grow">${esc(nameOf(data, c))}</div>${similar(k, c) ? `<span class="tag">похоже</span>` : ""}</div>`).join("")
+        || `<div class="row"><span class="sub">Нет подходящих продуктов</span></div>`;
+    };
+    draw();
+    $("#m-q").addEventListener("input", draw);
+    $("#m-mode").addEventListener("click", e => {
+      const b = e.target.closest("[data-m]"); if (!b) return;
+      part = b.dataset.m === "part";
+      $("#m-mode").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+      $("#m-part").hidden = !part;
+      $("#m-hint").textContent = part ? "Например: белок и желток — части яйца, сок и цедра — части лимона. Считается: целые + большая из частей." : "Например: «Яйцо» и «Яйца», «Томаты» и «Помидоры»";
+      haptic("sel");
+    });
+    $("#m-list").addEventListener("click", e => {
+      const r = e.target.closest("[data-to]"); if (!r) return;
+      const to = r.dataset.to;
+      mutate("alias", k, to, part ? (val("m-pname") || name.toLowerCase()) : null, nameOf(data, to));
+      haptic("medium"); closeSheet();
+    });
   });
 }
 
@@ -835,7 +980,11 @@ const actions = {
   selRecipe: d => { const r = data.recipes.find(x => x.id === d.id); haptic("light"); mutate("recipeSel", d.id, !r.sel); },
   times: d => { const r = data.recipes.find(x => x.id === d.id); haptic("sel"); mutate("recipeTimes", d.id, (r.times || 1) + +d.d); },
   price: d => sheetProduct(d.k),
-  done: d => { const st = data.shop.done[d.k] || 0; haptic("light"); mutate("shopDone", d.k, st ? 0 : 1); },
+  done: d => {
+    const st = data.shop.done[d.k] || 0, pr = data.products[d.k];
+    if (!st && pr && pr.ask && !data.shop.actual[d.k]) return sheetBuy(d.k);
+    haptic("light"); mutate("shopDone", d.k, st ? 0 : 1);
+  },
   newExtra: () => sheetExtra(null),
   editExtra: d => sheetExtra(d.id),
   extraDone: d => {
