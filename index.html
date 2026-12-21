@@ -115,7 +115,7 @@ textarea.inp{min-height:130px;resize:vertical;line-height:1.5}
 <div id="sheet" hidden></div>
 <script>
 // ===================== настройки =====================
-const VERSION = "21.12 · 8";
+const VERSION = "21.12 · 9";
 const CONFIG = { repo: "NikkiAnnMarie/food-data", path: "data.json", branch: "main" };
 const RCATS = { "Завтрак":"🍳", "Обед":"🍲", "Ужин":"🍝", "Перекус":"🥪", "Десерт":"🍰", "Другое":"🍽" };
 const ECATS = { "Продукты":"🛒", "Бытовая химия":"🧴", "Кафе":"☕", "Транспорт":"🚌", "Здоровье":"💊", "Другое":"📦" };
@@ -245,7 +245,7 @@ function lev(a, b) {
 }
 const similar = (a, b) => a !== b && a[0] === b[0] && lev(a, b) <= (Math.min(a.length, b.length) >= 6 ? 2 : 1);
 function knownTargets(d) {
-  const s = new Set(Object.keys(d.products).filter(k => !d.aliases[k]));
+  const s = new Set(Object.keys(d.products).filter(k => !d.aliases[k] && !k.includes("@")));
   d.recipes.forEach(r => parseIngr(r.text).items.forEach(i => s.add(resolve(d, key(i.name)).k)));
   return [...s];
 }
@@ -342,12 +342,14 @@ function shoppingList(d) {
   for (const r of d.recipes) {
     if (!r.sel) continue;
     for (const it of parseIngr(r.text).items) {
-      const { k, part } = resolve(d, key(it.name));
-      let e = map.get(k);
-      if (!e) map.set(k, e = { k, name: (d.products[k] && d.products[k].name) || (k === key(it.name) ? it.name : cap(k)), whole: 0, parts: {}, pfrom: {}, unit: it.unit, from: [] });
+      const { k: base, part } = resolve(d, key(it.name));
+      // тот же продукт в другой единице (шт и г) — отдельной строкой рядом, свои цена и отметки
+      const pu = d.products[base] && d.products[base].price && d.products[base].price.unit;
+      let k = base, e = map.get(base);
+      if (e ? e.unit !== it.unit : pu && pu !== it.unit) { k = base + "@" + it.unit; e = map.get(k); }
+      if (!e) map.set(k, e = { k, base, name: (d.products[base] && d.products[base].name) || (base === key(it.name) ? it.name : cap(base)), whole: 0, parts: {}, pfrom: {}, unit: it.unit, from: [] });
       const q = it.qty * (r.times || 1);
-      if (e.unit !== it.unit) e.mixed = true;
-      else if (part) e.parts[part] = (e.parts[part] || 0) + q;
+      if (part) e.parts[part] = (e.parts[part] || 0) + q;
       else e.whole += q;
       if (!e.from.includes(r.name)) e.from.push(r.name);
       if (part) { const f = e.pfrom[part] ||= []; if (!f.includes(r.name)) f.push(r.name); }
@@ -395,7 +397,10 @@ function shoppingList(d) {
     return { ...e, p, ask: !!pr.ask, staple: !!pr.staple, home, buy, has, plan, ...plan, take: act.qty ?? plan.take, cost, act, yieldRows,
       state: d.shop.done[e.k] || 0 };
   });
-  return list.sort((a, b) => a.has - b.has || (a.state > 0) - (b.state > 0) || a.name.localeCompare(b.name, "ru"));
+  const byBase = {};
+  list.forEach(x => (byBase[x.base || x.k] ||= []).push(x));
+  Object.values(byBase).forEach(g => g.length > 1 && g.forEach(x => x.alsoIn = g.filter(y => y !== x).map(y => y.unit)));
+  return list.sort((a, b) => a.has - b.has || (a.state > 0) - (b.state > 0) || a.name.localeCompare(b.name, "ru") || a.unit.localeCompare(b.unit, "ru"));
 }
 
 function recipeCost(d, r) {
@@ -404,7 +409,8 @@ function recipeCost(d, r) {
     const rs = resolve(d, key(it.name));
     let pr = d.products[rs.k];
     if (pr && pr.yields && rs.part && !(pr.fromWhole || {})[rs.part]) pr = d.products[rs.k + "|" + rs.part];
-    const p = pr && pr.price;
+    let p = pr && pr.price;
+    if (p && p.unit !== it.unit) p = (d.products[rs.k + "@" + it.unit] || {}).price;
     if (p && p.unit === it.unit) sum += it.qty / p.amount * p.price; else partial = true;
   }
   return { sum, partial };
@@ -613,6 +619,7 @@ function shopRow(x) {
   const notes = [];
   if (x.home > 0) notes.push(`нужно ${fmtQty(x.need, x.unit)}, дома ${fmtQty(x.home, x.unit)}`);
   else if (x.packs != null || x.act.qty != null || x.cost == null) notes.push(`нужно ${fmtQty(x.need, x.unit)}`);
+  if (x.alsoIn) notes.push(`⚠ есть и в ${x.alsoIn.join(", ")}`);
   if (x.partsNote) notes.push(x.partsNote);
   if (x.yieldRows) {
     const short = x.yieldRows.filter(r => r.st === "short");
