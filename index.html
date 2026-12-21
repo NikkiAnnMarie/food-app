@@ -724,7 +724,8 @@ function sheetRecipe(id) {
       const name = val("r-name");
       if (!name) { $("#r-name").focus(); return; }
       const { isNew, ...rest } = r;
-      mutate("recipeSave", { ...rest, name, cat, text: $("#r-text").value, notes: $("#r-notes").value });
+      const text = $("#r-text").value.split("\n").map(l => l.replace(/^(\s*[-•*·]?\s*)(\S)/, (m, a, b) => a + b.toUpperCase())).join("\n");
+      mutate("recipeSave", { ...rest, name: cap(name), cat, text, notes: $("#r-notes").value });
       haptic("medium"); closeSheet();
     };
     const del = $("#r-del");
@@ -1043,7 +1044,7 @@ function bindCats(id, get, set) {
       const inp = document.createElement("input");
       inp.className = "chip"; inp.placeholder = "Название"; inp.style.width = "130px";
       b.replaceWith(inp); inp.focus();
-      inp.addEventListener("blur", () => { const v = inp.value.trim(); if (v) { mutate("addCat", v); set(v); } $("#" + id).outerHTML = catChips(id, get()); bindCats(id, get, set); });
+      inp.addEventListener("blur", () => { const v = inp.value.trim(); if (v) { mutate("addCat", cap(v)); set(cap(v)); } $("#" + id).outerHTML = catChips(id, get()); bindCats(id, get, set); });
       inp.addEventListener("keydown", ev => ev.key === "Enter" && inp.blur());
       return;
     }
