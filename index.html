@@ -115,7 +115,7 @@ textarea.inp{min-height:130px;resize:vertical;line-height:1.5}
 <div id="sheet" hidden></div>
 <script>
 // ===================== настройки =====================
-const VERSION = "21.12 · 6";
+const VERSION = "21.12 · 7";
 const CONFIG = { repo: "NikkiAnnMarie/food-data", path: "data.json", branch: "main" };
 const RCATS = { "Завтрак":"🍳", "Обед":"🍲", "Ужин":"🍝", "Перекус":"🥪", "Десерт":"🍰", "Другое":"🍽" };
 const ECATS = { "Продукты":"🛒", "Бытовая химия":"🧴", "Кафе":"☕", "Транспорт":"🚌", "Здоровье":"💊", "Другое":"📦" };
@@ -212,7 +212,7 @@ const CHICKEN_CUTS = {
   "бедро": { name: "Куриные бёдра", y: 0.17, words: ["бедро", "бедра", "бёдра", "бедро куриное", "куриное бедро", "куриные бедра", "куриные бёдра", "бедрышки", "филе бедра", "куриные бедрышки"] },
   "голень": { name: "Куриные голени", y: 0.12, words: ["голень", "голени", "голень куриная", "куриная голень", "куриные голени", "голяшки"] },
   "крылья": { name: "Куриные крылья", y: 0.10, words: ["крылья", "крылышки", "крыло", "куриные крылья", "куриные крылышки"] },
-  "суп": { name: "Суповой набор", y: 0.25, words: ["суповой набор", "курица на суп", "каркас", "куриный каркас", "суповой набор куриный"] },
+  "суп": { name: "Суповой набор", y: 0.25, words: ["суповой набор", "куриный суповой набор", "суповой набор куриный", "суповой набор из курицы", "курица на суп", "каркас", "куриный каркас"] },
 };
 function migrateCuts(d) {
   d.products[CHICKEN] = { name: "Курица целая", yields: Object.fromEntries(Object.entries(CHICKEN_CUTS).map(([p, c]) => [p, c.y])), fromWhole: {}, ...(d.products[CHICKEN] || {}) };
@@ -261,7 +261,7 @@ function normalize(d) {
   d.shop ||= {}; d.shop.done ||= {}; d.shop.adj ||= {}; d.shop.extras ||= []; d.shop.home ||= {}; d.shop.actual ||= {};
   d.ecats ||= Object.keys(ECATS); d.cur ??= "";
   if (!d.aliases) { d.aliases = clone(DEFAULT_ALIASES); d.products["яйца"] = { name: "Яйца", ...(d.products["яйца"] || {}), ask: true }; }
-  if (!d.cutsV) { d.cutsV = 1; migrateCuts(d); }
+  if ((d.cutsV || 0) < 2) { d.cutsV = 2; migrateCuts(d); }
   return d;
 }
 
@@ -312,6 +312,7 @@ const OPS = {
     if (!d.products[to]) d.products[to] = { name: toName || cap(to) };
   },
   unalias(d, k) { delete d.aliases[k]; },
+  rename(d, k, name) { d.products[k] = { ...(d.products[k] || {}), name }; },
   cutSet(d, k, patch) { d.products[k] = { ...(d.products[k] || { name: cap(k) }), ...patch }; },
   ask(d, k, name, v) { const pr = d.products[k] = { ...(d.products[k] || {}), name }; v ? (pr.ask = true) : delete pr.ask; },
   addCat(d, c) { if (!d.ecats.includes(c)) d.ecats.push(c); },
@@ -798,6 +799,21 @@ function parseAmt(s, base) {
   return Math.round(sum * 1000) / 1000;
 }
 
+const partName = (to, p) => (data.products[to + "|" + p] || {}).name || cap(p);
+function cutParts(k) {
+  const pr = data.products[k] || {}, ys = pr.yields || {};
+  const parts = [...new Set([...Object.keys(ys), ...Object.values(data.aliases).filter(a => a.to === k && a.part).map(a => a.part)])];
+  return parts.map(p => [p, ys[p]]);
+}
+function aliasList(k) {
+  const names = Object.entries(data.aliases).filter(([, a]) => a.to === k);
+  if (!names.length) return `<span class="sub" style="padding:4px">нет</span>`;
+  const groups = names.reduce((g, [a, v]) => ((g[v.part || ""] ||= []).push(a), g), {});
+  return Object.entries(groups).map(([part, list]) =>
+    `<div class="sub" style="margin:6px 4px 4px">${part ? `Часть «${esc(partName(k, part))}»` : "То же самое"}</div>
+     <div class="chips" style="flex-wrap:wrap;padding-bottom:4px">${list.map(a => `<button class="chip" data-un="${esc(a)}">${esc(a)} ✕</button>`).join("")}</div>`).join("");
+}
+
 function catalogItem(k) {
   const pr = data.products[k] || {}, uses = i => resolve(data, key(i.name)).k === k;
   let unit = pr.price && pr.price.unit;
@@ -860,20 +876,19 @@ function sheetProduct(k, back) {
     </div>
     <div id="total"></div>
     ${cutPr ? `<label class="f">🔪 Какие части брать из целой</label>
-      <div class="preview" id="cut-tbl">${Object.entries(cutPr.yields).map(([part, y]) => {
+      <div class="preview" id="cut-tbl">${cutParts(k).map(([part, y]) => {
         const row = (x.yieldRows || []).find(r => r.part === part);
         return `<div style="align-items:center"><label style="display:flex;gap:10px;align-items:center;flex:1">
             <input type="checkbox" data-fw="${esc(part)}" ${(cutPr.fromWhole || {})[part] ? "checked" : ""} style="width:20px;height:20px;accent-color:var(--accent)">
-            <span>${esc((data.products[k + "|" + part] || {}).name || cap(part))}${row ? `<br><span class="sub">нужно ${fmtQty(row.need, U)} → выйдет ~${fmtQty(Math.round(row.out), U)} ${row.st === "ok" ? "✓" : row.st === "tight" ? "⚠" : "✗"}</span>` : ""}</span></label>
-          <span style="white-space:nowrap"><input class="inp" data-yp="${esc(part)}" inputmode="decimal" value="${trimNum(y * 100)}" style="width:62px;padding:6px 8px;text-align:right"> %</span></div>`;
+            <span>${esc(partName(k, part))}${row ? `<br><span class="sub">нужно ${fmtQty(row.need, U)} → выйдет ~${fmtQty(Math.round(row.out), U)} ${row.st === "ok" ? "✓" : row.st === "tight" ? "⚠" : "✗"}</span>` : ""}</span></label>
+          <span style="white-space:nowrap"><input class="inp" data-yp="${esc(part)}" inputmode="decimal" value="${y ? trimNum(y * 100) : ""}" placeholder="?" style="width:62px;padding:6px 8px;text-align:right"> %</span></div>`;
       }).join("")}</div>
       <div class="sub" style="margin:6px 4px">Галочка — часть берёшь из целой курицы, без галочки — покупаешь отдельно. % — сколько части выходит из тушки (средние значения, поправь под себя).</div>
       ${(x.yieldRows || []).some(r => r.st === "short") ? `<button class="btn ghost" id="cut-add">＋ Докупить нехватку отдельно</button>` : ""}` : ""}
+    <label class="f">✏️ Название в списке</label>
+    <input class="inp" id="p-name" value="${esc(x.name)}">
     <label class="f">🔗 Другие названия этого продукта</label>
-    <div id="al-list">${names.length ? Object.entries(names.reduce((g, [a, v]) => ((g[v.part || ""] ||= []).push(a), g), {})).map(([part, list]) =>
-      `<div class="sub" style="margin:6px 4px 4px">${part ? `Часть «${esc(part)}»` : "То же самое"}</div>
-       <div class="chips" style="flex-wrap:wrap;padding-bottom:4px">${list.map(a => `<button class="chip" data-un="${esc(a)}">${esc(a)} ✕</button>`).join("")}</div>`).join("")
-      : `<span class="sub" style="padding:4px">нет</span>`}</div>
+    <div id="al-list">${aliasList(k)}</div>
     <button class="btn ghost" id="al-merge">Объединить с другим продуктом…</button>
     <div style="height:14px"></div>
     <button class="btn" id="p-save">Сохранить</button>
@@ -921,7 +936,7 @@ function sheetProduct(k, back) {
     $("#h-ask").onclick = () => { ask = !ask; haptic("sel"); upd(); };
     $("#al-list").addEventListener("click", e => {
       const b = e.target.closest("[data-un]"); if (!b) return;
-      mutate("unalias", b.dataset.un); b.remove(); haptic("light");
+      mutate("unalias", b.dataset.un); $("#al-list").innerHTML = aliasList(k); haptic("light");
     });
     $("#al-merge").onclick = () => { const b = sheetBack; closeSheet(true); sheetMerge(k, x.name, b); };
     const cs = $("#cut-src");
@@ -966,6 +981,7 @@ function sheetProduct(k, back) {
       if (np && !ask && JSON.stringify(np) !== JSON.stringify(x.p || null)) mutate("priceSet", k, x.name, np);
       if (ask !== x.ask) mutate("ask", k, x.name, ask);
       if (staple !== x.staple) mutate("staple", k, x.name, staple);
+      if (val("p-name") && cap(val("p-name")) !== x.name) mutate("rename", k, cap(val("p-name")));
       saveCuts();
       if (x.catalog) { haptic("medium"); closeSheet(); return; }
       const hv = staple ? null : homeMode === "all" ? "all" : homeMode === "part" ? (parseAmt(val("h-qty"), U) || null) : null;
@@ -1053,7 +1069,6 @@ function sheetMerge(k, name, back) {
   openSheet(`Объединить «${esc(name)}»`, `
     <div class="seg" id="m-mode"><button data-m="same" class="on">Тот же продукт</button><button data-m="part">Часть продукта</button></div>
     <div class="sub" id="m-hint" style="margin:8px 4px">Например: «Яйцо» и «Яйца», «Томаты» и «Помидоры»</div>
-    <div id="m-part" hidden><label class="f">Какая это часть</label><input class="inp" id="m-pname" value="${esc(name.toLowerCase())}" placeholder="белок, сок, цедра…"></div>
     <label class="f">С каким продуктом</label>
     <input class="search" id="m-q" placeholder="🔍 Найти">
     <div class="card" id="m-list"></div>`,
@@ -1070,16 +1085,38 @@ function sheetMerge(k, name, back) {
       const b = e.target.closest("[data-m]"); if (!b) return;
       part = b.dataset.m === "part";
       $("#m-mode").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
-      $("#m-part").hidden = !part;
-      $("#m-hint").textContent = part ? "Например: белок и желток — части яйца, сок и цедра — части лимона. Считается: целые + большая из частей." : "Например: «Яйцо» и «Яйца», «Томаты» и «Помидоры»";
+      $("#m-hint").textContent = part ? "Выбери продукт, а потом — какая это его часть. Например: «Куриный суповой набор» → Курица целая → Суповой набор." : "Например: «Яйцо» и «Яйца», «Томаты» и «Помидоры»";
       haptic("sel");
     });
-    $("#m-list").addEventListener("click", e => {
-      const r = e.target.closest("[data-to]"); if (!r) return;
-      const to = r.dataset.to;
-      mutate("alias", k, to, part ? (val("m-pname") || name.toLowerCase()) : null, nameOf(data, to));
+    const done = (to, p, y) => {
+      mutate("alias", k, to, p, nameOf(data, to));
+      const T = data.products[to] || {};
+      if (p && T.yields && !T.yields[p] && y > 0) mutate("cutSet", to, { yields: { ...T.yields, [p]: y / 100 } });
+      if (p && T.yields && !data.products[to + "|" + p]) mutate("rename", to + "|" + p, cap(p));
       haptic("medium"); closeSheet();
-    });
+    };
+    const pickPart = to => {
+      const T = data.products[to] || {};
+      $("#m-q").hidden = true;
+      $("#m-list").innerHTML = `<div class="row"><b>Какая это часть «${esc(nameOf(data, to))}»?</b></div>`
+        + cutParts(to).map(([p, y]) => `<div class="row" data-pp="${esc(p)}" style="cursor:pointer"><div class="grow">${esc(partName(to, p))}</div>${y ? `<span class="sub">${trimNum(y * 100)}%</span>` : ""}</div>`).join("")
+        + `<div class="row" style="flex-wrap:wrap"><input class="inp" id="m-newp" placeholder="Новая часть, напр. шея" style="flex:1;min-width:140px;background:var(--bg)">
+           ${T.yields ? `<input class="inp" id="m-newy" inputmode="decimal" placeholder="% выхода" style="width:96px;background:var(--bg)">` : ""}
+           <button class="chip on" id="m-newok">Добавить</button></div>`;
+      $("#m-list").onclick = e => {
+        const r = e.target.closest("[data-pp]");
+        if (r) return done(to, r.dataset.pp);
+        if (e.target.closest("#m-newok")) {
+          const p = key(val("m-newp")); if (!p) return $("#m-newp").focus();
+          if (T.yields && !(num(val("m-newy")) > 0)) return $("#m-newy").focus();
+          done(to, p, num(val("m-newy")));
+        }
+      };
+    };
+    $("#m-list").onclick = e => {
+      const r = e.target.closest("[data-to]"); if (!r) return;
+      part ? pickPart(r.dataset.to) : done(r.dataset.to, null);
+    };
   });
   sheetBack = back || null;
 }
