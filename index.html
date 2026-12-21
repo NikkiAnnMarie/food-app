@@ -115,6 +115,7 @@ textarea.inp{min-height:130px;resize:vertical;line-height:1.5}
 <div id="sheet" hidden></div>
 <script>
 // ===================== настройки =====================
+const VERSION = "21.12 · 6";
 const CONFIG = { repo: "NikkiAnnMarie/food-data", path: "data.json", branch: "main" };
 const RCATS = { "Завтрак":"🍳", "Обед":"🍲", "Ужин":"🍝", "Перекус":"🥪", "Десерт":"🍰", "Другое":"🍽" };
 const ECATS = { "Продукты":"🛒", "Бытовая химия":"🧴", "Кафе":"☕", "Транспорт":"🚌", "Здоровье":"💊", "Другое":"📦" };
@@ -1166,7 +1167,7 @@ function sheetSettings() {
     <input class="inp" id="s-cur" value="${esc(data.cur)}" placeholder="например: ₽, zł, €, BYN">
     <div style="height:14px"></div>
     <button class="btn" id="s-save">Сохранить</button>
-    <div class="note">Данные: <b>${esc(S.repo)}</b><br><span class="sub">Каждое изменение сохраняется в GitHub — там же история всех версий.</span></div>
+    <div class="note">Версия приложения: <b>${VERSION}</b><br>Данные: <b>${esc(S.repo)}</b><br><span class="sub">Каждое изменение сохраняется в GitHub — там же история всех версий.</span></div>
     <div style="height:8px"></div>
     <button class="btn ghost" id="s-sync">⟳ Обновить сейчас</button>
     <button class="btn danger" id="s-out" data-confirm="Точно? Токен нужно будет ввести заново">Сменить токен</button>`,
