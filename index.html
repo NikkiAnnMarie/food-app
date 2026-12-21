@@ -612,9 +612,12 @@ function openSheet(title, body, onMount) {
   if (inTG && tg.BackButton) tg.BackButton.show();
   onMount && onMount(el);
 }
-function closeSheet() {
+let sheetBack = null;
+function closeSheet(noBack) {
   $("#sheet").hidden = true; $("#sheet").innerHTML = ""; ui.sheet = null;
   if (inTG && tg.BackButton) tg.BackButton.hide();
+  const b = sheetBack; sheetBack = null;
+  if (b && noBack !== true) b();
 }
 const val = id => { const e = document.getElementById(id); return e ? e.value.trim() : ""; };
 
@@ -682,9 +685,19 @@ function parseAmt(s, base) {
   return Math.round(sum * 1000) / 1000;
 }
 
-function sheetProduct(k) {
-  const x = shoppingList(data).find(i => i.k === k);
-  if (!x) return;
+function catalogItem(k) {
+  const pr = data.products[k] || {}, uses = i => resolve(data, key(i.name)).k === k;
+  let unit = pr.price && pr.price.unit;
+  if (!unit) for (const r of data.recipes) { const i = parseIngr(r.text).items.find(uses); if (i) { unit = i.unit; break; } }
+  return {
+    k, name: nameOf(data, k), unit: unit || "г", need: 0, partsNote: "", act: {}, catalog: true,
+    from: data.recipes.filter(r => parseIngr(r.text).items.some(uses)).map(r => r.name),
+    p: pr.ask && pr.price ? { ...pr.price, loose: true } : pr.price, ask: !!pr.ask, staple: !!pr.staple,
+  };
+}
+
+function sheetProduct(k, back) {
+  const x = shoppingList(data).find(i => i.k === k) || catalogItem(k);
   const U = x.unit, p0 = x.p && x.p.unit === U ? x.p : null;
   const units = U === "г" ? ["г", "кг"] : U === "мл" ? ["мл", "л"] : ["шт"];
   const big = u => u === "кг" || u === "л";
@@ -695,10 +708,14 @@ function sheetProduct(k) {
   let homeMode = staple || h === "all" ? "all" : h ? "part" : "none";
   const amountVal = p0 ? (p0.loose ? (U === "шт" ? "" : "1") : trimNum(big(unit) ? p0.amount / 1000 : p0.amount)) : "";
   openSheet(esc(x.name), `
-    <div class="note" style="margin-top:0">Нужно по рецептам: <b>${fmtQty(x.need, U)}</b>${x.partsNote ? ` <span class="sub">(${esc(x.partsNote)})</span>` : ""}<br><span class="sub">${esc(x.from.join(", "))}</span></div>
+    ${x.catalog
+      ? `<div class="note" style="margin-top:0">${x.from.length ? `В рецептах: ${esc(x.from.join(", "))}` : "Пока нет ни в одном рецепте"}<br><span class="sub">Сейчас не в списке покупок</span></div>`
+      : `<div class="note" style="margin-top:0">Нужно по рецептам: <b>${fmtQty(x.need, U)}</b>${x.partsNote ? ` <span class="sub">(${esc(x.partsNote)})</span>` : ""}<br><span class="sub">${esc(x.from.join(", "))}</span></div>`}
+    <div ${x.catalog ? "hidden" : ""}>
     <label class="f">🏠 Дома уже есть</label>
     <div class="seg" id="h-mode"><button data-m="none">Нет</button><button data-m="part">Немного</button><button data-m="all">Хватает</button></div>
     <div id="h-part" class="inline" style="margin-top:8px"><input class="inp" id="h-qty" inputmode="decimal" placeholder="Сколько есть, напр. 300" value="${h && h !== "all" ? trimNum(h) : ""}"><span>${U}</span></div>
+    </div>
     <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:8px">
       <button class="chip" id="h-staple">📌 Всегда есть дома</button>
       <button class="chip" id="h-ask">🧾 Уточнять при покупке</button>
@@ -716,13 +733,18 @@ function sheetProduct(k) {
       </div>
       </div>
       <div id="p-res"></div>
+      <div ${x.catalog ? "hidden" : ""}>
       <label class="f">✍️ Фактически купил — если вышло не ровно</label>
       <div class="inline"><input class="inp" id="a-qty" inputmode="text" placeholder="напр. 1050 или 520+545" value="${x.act.qty != null ? trimNum(x.act.qty) : ""}"><span>${U}</span></div>
       <div class="inline" style="margin-top:8px"><input class="inp" id="a-paid" inputmode="decimal" placeholder="или сумма по чеку" value="${x.act.paid ?? ""}"></div>
+      </div>
     </div>
     <div id="total"></div>
     <label class="f">🔗 Другие названия этого продукта</label>
-    <div class="chips" id="al-list" style="flex-wrap:wrap">${names.map(([a, v]) => `<button class="chip" data-un="${esc(a)}">${esc(a)}${v.part ? ` · ${esc(v.part)}` : ""} ✕</button>`).join("") || `<span class="sub" style="padding:4px">нет</span>`}</div>
+    <div id="al-list">${names.length ? Object.entries(names.reduce((g, [a, v]) => ((g[v.part || ""] ||= []).push(a), g), {})).map(([part, list]) =>
+      `<div class="sub" style="margin:6px 4px 4px">${part ? `Часть «${esc(part)}»` : "То же самое"}</div>
+       <div class="chips" style="flex-wrap:wrap;padding-bottom:4px">${list.map(a => `<button class="chip" data-un="${esc(a)}">${esc(a)} ✕</button>`).join("")}</div>`).join("")
+      : `<span class="sub" style="padding:4px">нет</span>`}</div>
     <button class="btn ghost" id="al-merge">Объединить с другим продуктом…</button>
     <div style="height:14px"></div>
     <button class="btn" id="p-save">Сохранить</button>
@@ -745,6 +767,7 @@ function sheetProduct(k) {
       $("#price-block").hidden = ask;
       $("#ask-note").innerHTML = ask ? `<div class="note">🧾 Сколько взял и за сколько — впишешь, когда отметишь покупку.${p0 ? `<br><span class="sub">Прошлый раз: ${fmtQty(p0.amount, U)} за ${money(p0.price)}</span>` : ""}</div>` : "";
       $("#p-mode").querySelectorAll("button").forEach(b => b.classList.toggle("on", (b.dataset.m === "loose") === loose));
+      if (x.catalog) return;
       const buy = Math.max(0, x.need - homeQty());
       $("#buy-block").hidden = buy <= 1e-9;
       if (buy <= 1e-9) { $("#total").innerHTML = `<div class="note">✅ Покупать не нужно — дома хватает</div>`; return; }
@@ -771,7 +794,7 @@ function sheetProduct(k) {
       const b = e.target.closest("[data-un]"); if (!b) return;
       mutate("unalias", b.dataset.un); b.remove(); haptic("light");
     });
-    $("#al-merge").onclick = () => { closeSheet(); sheetMerge(k, x.name); };
+    $("#al-merge").onclick = () => { const b = sheetBack; closeSheet(true); sheetMerge(k, x.name, b); };
     $("#p-unit").addEventListener("change", () => {
       unit = $("#p-unit").value;
       if (big(unit) && (!val("p-amount") || val("p-amount") === "1")) { loose = true; $("#p-amount").value = "1"; }
@@ -791,6 +814,7 @@ function sheetProduct(k) {
       if (np && !ask && JSON.stringify(np) !== JSON.stringify(x.p || null)) mutate("priceSet", k, x.name, np);
       if (ask !== x.ask) mutate("ask", k, x.name, ask);
       if (staple !== x.staple) mutate("staple", k, x.name, staple);
+      if (x.catalog) { haptic("medium"); closeSheet(); return; }
       const hv = staple ? null : homeMode === "all" ? "all" : homeMode === "part" ? (parseAmt(val("h-qty"), U) || null) : null;
       if ((data.shop.home[k] ?? null) !== hv) mutate("shopHome", k, hv);
       const av = np && !np.loose && !ask ? adj : null;
@@ -805,6 +829,41 @@ function sheetProduct(k) {
     };
     const clr = $("#p-clear");
     if (clr) clr.onclick = () => { mutate("priceSet", k, x.name, null); mutate("shopAdj", k, null); closeSheet(); };
+  });
+  sheetBack = back || null;
+}
+
+function sheetCatalog(q0) {
+  openSheet("Продукты и связи", `
+    <input class="search" id="c-q" placeholder="🔍 Найти продукт или название" value="${esc(q0 || "")}">
+    <div class="card" id="c-list"></div>
+    <div class="sub" style="margin:4px">📌 всегда есть дома · 🧾 уточнять при покупке · ← другие названия</div>`,
+  () => {
+    const draw = () => {
+      const q = key(val("c-q"));
+      const rows = knownTargets(data).map(k => {
+        const al = Object.entries(data.aliases).filter(([, a]) => a.to === k);
+        const same = al.filter(([, a]) => !a.part).map(([n]) => n);
+        const parts = [...new Set(al.filter(([, a]) => a.part).map(([, a]) => a.part))];
+        return { k, name: nameOf(data, k), pr: data.products[k] || {}, same, parts, all: al.map(([n]) => n) };
+      }).filter(r => !q || key(r.name).includes(q) || r.all.some(n => n.includes(q)))
+        .sort((a, b) => a.name.localeCompare(b.name, "ru"));
+      $("#c-list").innerHTML = rows.map(r => {
+        const links = [...r.same.slice(0, 4), ...(r.same.length > 4 ? [`+${r.same.length - 4}`] : []), ...r.parts.map(p => `${p} (часть)`)];
+        return `<div class="row" data-ck="${esc(r.k)}" style="cursor:pointer">
+          <div class="grow"><div class="title">${esc(r.name)} ${r.pr.staple ? "📌" : ""}${r.pr.ask ? "🧾" : ""}</div>
+            <div class="sub">${r.pr.price ? esc(fmtPrice(r.pr.price)) : `<span class="warn">цена не задана</span>`}</div>
+            ${links.length ? `<div class="sub">← ${esc(links.join(", "))}</div>` : ""}</div>
+          <span class="sub">›</span></div>`;
+      }).join("") || `<div class="row"><span class="sub">Ничего не нашлось</span></div>`;
+    };
+    draw();
+    $("#c-q").addEventListener("input", draw);
+    $("#c-list").addEventListener("click", e => {
+      const r = e.target.closest("[data-ck]"); if (!r) return;
+      const q = val("c-q");
+      closeSheet(true); sheetProduct(r.dataset.ck, () => sheetCatalog(q));
+    });
   });
 }
 
@@ -835,7 +894,7 @@ function sheetBuy(k) {
   });
 }
 
-function sheetMerge(k, name) {
+function sheetMerge(k, name, back) {
   const cands = knownTargets(data).filter(t => t !== k);
   let part = false;
   openSheet(`Объединить «${esc(name)}»`, `
@@ -869,6 +928,7 @@ function sheetMerge(k, name) {
       haptic("medium"); closeSheet();
     });
   });
+  sheetBack = back || null;
 }
 
 function catChips(id, cur) {
@@ -947,6 +1007,7 @@ function sheetExpense(id) {
 
 function sheetSettings() {
   openSheet("Настройки", `
+    <button class="btn ghost" id="s-cat" style="text-align:left">🥫 Продукты и связи <span class="sub" style="float:right">${knownTargets(data).length} ›</span></button>
     <label class="f">Валюта (необязательно)</label>
     <input class="inp" id="s-cur" value="${esc(data.cur)}" placeholder="например: ₽, zł, €, BYN">
     <div style="height:14px"></div>
@@ -956,6 +1017,7 @@ function sheetSettings() {
     <button class="btn ghost" id="s-sync">⟳ Обновить сейчас</button>
     <button class="btn danger" id="s-out" data-confirm="Точно? Токен нужно будет ввести заново">Сменить токен</button>`,
   () => {
+    $("#s-cat").onclick = () => { closeSheet(true); sheetCatalog(); };
     $("#s-save").onclick = () => { if (val("s-cur") !== data.cur) mutate("setCur", val("s-cur")); closeSheet(); };
     $("#s-sync").onclick = async () => { closeSheet(); await save(); await refresh(); };
     $("#s-out").onclick = () => confirmBtn($("#s-out"), () => { store.del("gh_token"); ls.del("food_cache"); location.reload(); });
