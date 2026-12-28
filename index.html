@@ -76,8 +76,9 @@ nav button b{font-size:22px;font-weight:400;filter:grayscale(1);opacity:.6}
 nav button.on{color:var(--accent)}nav button.on b{filter:none;opacity:1}
 .bar{height:6px;border-radius:3px;background:var(--bg);overflow:hidden;margin-top:6px}
 .bar i{display:block;height:100%;background:var(--accent);border-radius:3px}
-.shopname{display:flex;justify-content:space-between;font-size:13px;color:var(--hint);margin:2px 6px 5px}
-.shopname b{color:var(--text);font-weight:600}
+.receipt{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--hint);margin:2px 4px 5px 6px}
+.receipt span{flex:1}.receipt b{color:var(--text);font-weight:600}
+.receipt button{width:26px;height:26px;border-radius:50%;background:var(--card);color:var(--hint);font-size:13px}
 .period{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .period b{font-size:16px}
 .dates{display:flex;gap:8px;margin-bottom:10px}
@@ -117,7 +118,7 @@ textarea.inp{min-height:130px;resize:vertical;line-height:1.5}
 <div id="sheet" hidden></div>
 <script>
 // ===================== настройки =====================
-const VERSION = "28.12 · 1";
+const VERSION = "28.12 · 2";
 const CONFIG = { repo: "NikkiAnnMarie/food-data", path: "data.json", branch: "main" };
 const RCATS = { "Завтрак":"🍳", "Обед":"🍲", "Ужин":"🍝", "Перекус":"🥪", "Десерт":"🍰", "Другое":"🍽" };
 const ECATS = { "Продукты":"🛒", "Бытовая химия":"🧴", "Кафе":"☕", "Транспорт":"🚌", "Здоровье":"💊", "Другое":"📦" };
@@ -259,7 +260,7 @@ function nameOf(d, k) {
 
 function normalize(d) {
   d = d || emptyData();
-  d.products ||= {}; d.recipes ||= []; d.expenses ||= [];
+  d.products ||= {}; d.recipes ||= []; d.expenses ||= []; d.splits ||= [];
   d.shop ||= {}; d.shop.done ||= {}; d.shop.adj ||= {}; d.shop.extras ||= []; d.shop.home ||= {}; d.shop.actual ||= {};
   d.ecats ||= Object.keys(ECATS); d.cur ??= "";
   if (!d.aliases) { d.aliases = clone(DEFAULT_ALIASES); d.products["яйца"] = { name: "Яйца", ...(d.products["яйца"] || {}), ask: true }; }
@@ -303,6 +304,8 @@ const OPS = {
   extraDel(d, id) { d.shop.extras = d.shop.extras.filter(e => e.id !== id); },
   expenseSave(d, e) { const i = d.expenses.findIndex(x => x.id === e.id); i < 0 ? d.expenses.push(e) : (d.expenses[i] = { ...d.expenses[i], ...e }); },
   expenseDel(d, id) { d.expenses = d.expenses.filter(x => x.id !== id); },
+  splitAdd(d, x) { if (!d.splits.some(s => s.id === x.id)) d.splits.push(x); },
+  splitDel(d, id) { d.splits = d.splits.filter(s => s.id !== id); },
   record(d, p) {
     for (const e of p.expenses) if (!d.expenses.some(x => x.id === e.id)) d.expenses.push(e);
     for (const k of p.foodKeys) d.shop.done[k] = 2;
@@ -691,16 +694,22 @@ function viewMoney() {
         <div class="bar"><i style="width:${total ? s / total * 100 : 0}%"></i></div></div>`).join("")}
     </div>
     ${list.length ? Object.entries(groups).map(([d, es]) => {
-      const shops = {};
-      es.forEach(e => (shops[e.store || ""] ||= []).push(e));
-      const named = Object.keys(shops).some(k => k);
-      return `<div class="section">${dayLabel(d)}<span>${money(sumOf(es))}</span></div>
-      ${Object.entries(shops).map(([sh, xs]) => `${named ? `<div class="shopname"><b>🏪 ${sh ? esc(sh) : "Без магазина"}</b><span>${xs.length} ${plural(xs.length, "позиция", "позиции", "позиций")} · <b>${money(sumOf(xs))}</b></span></div>` : ""}
-      <div class="card">${xs.map(expenseRow).join("")}</div>`).join("")}`;
+      const rs = receipts(d, es), many = rs.length > 1;
+      return `<div class="section">${dayLabel(d)}<span>${money(sumOf(es))}
+        ${rs[rs.length - 1].items.length ? `<button data-a="split" data-d="${d}" style="margin-left:10px">✂️ Новый чек</button>` : ""}</span></div>
+      ${rs.map((r, i) => ({ r, n: i + 1 })).reverse().map(({ r, n }) => `${many ? `<div class="receipt"><span>🧾 Чек ${n} · ${r.items.length ? `${r.items.length} ${plural(r.items.length, "позиция", "позиции", "позиций")} · <b class="money">${money(sumOf(r.items))}</b>` : "пока пусто"}</span>
+        ${r.split ? `<button data-a="splitDel" data-id="${r.split.id}" aria-label="Убрать разделитель">✕</button>` : ""}</div>` : ""}
+      ${r.items.length ? `<div class="card">${[...r.items].reverse().map(expenseRow).join("")}</div>` : ""}`).join("")}`;
     }).join("")
       : `<div class="empty"><div class="e">💸</div>За этот период трат нет</div>`}`;
 }
 
+// чеки дня: траты делятся разделителями по времени добавления; от старых к новым
+function receipts(date, es) {
+  const cuts = data.splits.filter(s => s.date === date).sort((a, b) => a.t - b.t);
+  const items = [...es].sort((a, b) => (a.t || 0) - (b.t || 0));
+  return [null, ...cuts].map((split, i) => ({ split, items: items.filter(e => (!split || (e.t || 0) > split.t) && (!cuts[i] || (e.t || 0) <= cuts[i].t)) }));
+}
 const sumOf = es => Math.round(es.reduce((s, e) => s + (+e.amount || 0), 0) * 100) / 100;
 function expenseRow(e) {
   const q = e.qty && e.qty !== 1 ? `${trimNum(e.qty)} шт × ${money(e.price)}` : "";
@@ -1193,22 +1202,13 @@ function sheetExtra(id, hint) {
   });
 }
 
-// последний магазин помним на этом устройстве пару часов: удобно вбивать чек по строчкам
-function lastShop() {
-  try { const x = JSON.parse(ls.get("food_last_shop") || "null"); return x && x.date === today() && Date.now() - x.t < 3 * 36e5 ? x.s : ""; } catch (e) { return ""; }
-}
-function recentShops() {
-  const seen = new Set();
-  return [...data.expenses].sort((a, b) => (b.t || 0) - (a.t || 0)).map(e => e.store).filter(s => s && !seen.has(key(s)) && seen.add(key(s))).slice(0, 8);
-}
 function sheetExpense(id, preset, saved) {
-  const e = data.expenses.find(x => x.id === id) || { id: uid(), name: "", amount: "", cat: "Продукты", date: today(), store: lastShop(), isNew: true, ...preset };
-  const shopSum = saved && e.store && sumOf(data.expenses.filter(x => x.date === e.date && key(x.store || "") === key(e.store)));
+  const e = data.expenses.find(x => x.id === id) || { id: uid(), name: "", amount: "", cat: "Продукты", date: today(), isNew: true, ...preset };
+  const rs = saved && receipts(e.date, data.expenses.filter(x => x.date === e.date)), cur = rs && rs[rs.length - 1];
   let cat = e.cat;
   const qty0 = e.qty || 1, price0 = e.price ?? (e.amount === "" ? "" : Math.round(e.amount / qty0 * 100) / 100);
-  const shops = recentShops();
   openSheet(e.isNew ? "Новая трата" : "Трата", `
-    ${saved ? `<div class="note" style="margin-top:0">✓ ${esc(saved)}${shopSum ? `<br>В «${esc(e.store)}» за этот день: <b class="money">${money(shopSum)}</b>` : ""}</div>` : ""}
+    ${saved ? `<div class="note" style="margin-top:0">✓ ${esc(saved)}<br>${rs.length > 1 ? `В чеке ${rs.length}` : "За день"}: ${cur.items.length} ${plural(cur.items.length, "позиция", "позиции", "позиций")} · <b class="money">${money(sumOf(cur.items))}</b></div>` : ""}
     <label class="f">Что</label><input class="inp" id="e-name" value="${esc(e.name)}" placeholder="Например, Молоко">
     <div class="inline" style="align-items:flex-end">
       <div class="grow"><label class="f" id="e-plabel">Цена</label><input class="inp" id="e-amount" inputmode="decimal" value="${price0}" placeholder="0.00"></div>
@@ -1216,14 +1216,12 @@ function sheetExpense(id, preset, saved) {
         <button data-q="-1" aria-label="Меньше">−</button><input id="e-qty" inputmode="decimal" value="${trimNum(qty0)}" style="width:42px;text-align:center;border:0;background:none;font-weight:600;outline:none"><button data-q="1" aria-label="Больше">+</button></div></div>
     </div>
     <div class="sub" id="e-total" style="margin:6px 4px 0"></div>
-    <label class="f">Магазин</label><input class="inp" id="e-store" value="${esc(e.store || "")}" placeholder="Например, Lidl">
-    ${shops.length ? `<div class="chips" id="e-shops" style="padding-top:8px">${shops.map(s => `<button class="chip ${key(s) === key(e.store || "") ? "on" : ""}" data-s="${esc(s)}">🏪 ${esc(s)}</button>`).join("")}</div>` : ""}
     <label class="f">Категория</label>${catChips("e-cats", cat)}
     <label class="f">Дата</label><input class="inp" type="date" id="e-date" value="${e.date}">
     ${e.details ? `<label class="f">Состав</label><div class="note" style="margin-top:0">${esc(e.details)}</div>` : ""}
     <div style="height:14px"></div>
     <button class="btn" id="e-save">Сохранить</button>
-    ${e.isNew ? `<button class="btn ghost" id="e-more">Сохранить и добавить ещё</button>` : `<button class="btn danger" id="e-del" data-confirm="Точно удалить трату?">Удалить</button>`}`,
+    ${e.isNew ? `<button class="btn ghost" id="e-more">Сохранить и добавить ещё</button>` : `${e.t ? `<button class="btn ghost" id="e-split">✂️ Начать с неё новый чек</button>` : ""}<button class="btn danger" id="e-del" data-confirm="Точно удалить трату?">Удалить</button>`}`,
   () => {
     bindCats("e-cats", () => cat, v => cat = v);
     const qty = () => { const q = num(val("e-qty")); return q > 0 ? q : 1; };
@@ -1236,10 +1234,6 @@ function sheetExpense(id, preset, saved) {
     $("#sheet").querySelectorAll("[data-q]").forEach(b => b.onclick = () => {
       $("#e-qty").value = trimNum(Math.max(1, Math.round(qty()) + +b.dataset.q)); haptic("sel"); upd();
     });
-    const sh = $("#e-shops");
-    const markShop = () => sh && sh.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", key(c.dataset.s) === key(val("e-store"))));
-    $("#e-store").oninput = markShop;
-    if (sh) sh.onclick = ev => { const c = ev.target.closest("[data-s]"); if (!c) return; $("#e-store").value = c.classList.contains("on") ? "" : c.dataset.s; haptic("sel"); markShop(); };
     const save = more => {
       let name = val("e-name"), price = num(val("e-amount")), q = qty();
       // «Молоко 3» или «Молоко 3 x2» прямо в названии
@@ -1247,19 +1241,17 @@ function sheetExpense(id, preset, saved) {
       if (price == null && m) { name = m[1]; price = num(m[2]); if (m[3]) q = num(m[3]) || 1; }
       if (!name) { $("#e-name").focus(); return; }
       if (price == null) { $("#e-amount").focus(); return; }
-      const shop = val("e-store").replace(/\s+/g, " ");
-      const known = shops.find(s => key(s) === key(shop));
       const { isNew, ...rest } = e;
-      const fields = { id: e.id, name: cap(name), price, qty: q, amount: Math.round(price * q * 100) / 100, store: known || (shop && cap(shop)), cat, date: val("e-date") || today() };
+      const fields = { id: e.id, name: cap(name), price, qty: q, amount: Math.round(price * q * 100) / 100, cat, date: val("e-date") || today() };
       mutate("expenseSave", isNew ? { ...rest, ...fields, t: Date.now() } : fields);
-      if (fields.store) ls.set("food_last_shop", JSON.stringify({ s: fields.store, date: today(), t: Date.now() }));
       haptic("medium");
       // сразу следующая строчка чека: шторку не закрываем, чтобы не пропадала клавиатура
-      if (more) return sheetExpense(null, { cat, date: fields.date, store: fields.store }, `${fields.name} — ${money(fields.amount)}`);
+      if (more) return sheetExpense(null, { cat, date: fields.date }, `${fields.name} — ${money(fields.amount)}`);
       closeSheet();
     };
     $("#e-save").onclick = () => save(false);
     const mo = $("#e-more"); if (mo) mo.onclick = () => save(true);
+    const sp = $("#e-split"); if (sp) sp.onclick = () => { haptic("medium"); mutate("splitAdd", { id: uid(), date: e.date, t: e.t - 0.5 }); closeSheet(); };
     const del = $("#e-del"); if (del) del.onclick = () => confirmBtn(del, () => { mutate("expenseDel", e.id); closeSheet(); });
     if (saved) $("#e-name").focus();
     else if (e.isNew) setTimeout(() => $("#e-name").focus(), 250);
@@ -1332,6 +1324,11 @@ const actions = {
   newWeek: (d, el) => confirmBtn(el, () => { haptic("medium"); mutate("newWeek"); }),
   newExpense: () => sheetExpense(null),
   editExpense: d => sheetExpense(d.id),
+  split: d => {
+    const ts = data.expenses.filter(e => e.date === d.d).map(e => e.t || 0);
+    haptic("medium"); mutate("splitAdd", { id: uid(), date: d.d, t: Math.max(Date.now(), ...ts) });
+  },
+  splitDel: d => { haptic("light"); mutate("splitDel", d.id); },
   period: d => { ui.period = d.p; ui.off = 0; haptic("sel"); render(); },
   off: d => { ui.off = Math.min(0, ui.off + +d.d); haptic("sel"); render(); },
 };
