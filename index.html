@@ -118,7 +118,7 @@ textarea.inp{min-height:130px;resize:vertical;line-height:1.5}
 <div id="sheet" hidden></div>
 <script>
 // ===================== настройки =====================
-const VERSION = "28.12 · 2";
+const VERSION = "28.12 · 3";
 const CONFIG = { repo: "NikkiAnnMarie/food-data", path: "data.json", branch: "main" };
 const RCATS = { "Завтрак":"🍳", "Обед":"🍲", "Ужин":"🍝", "Перекус":"🥪", "Десерт":"🍰", "Другое":"🍽" };
 const ECATS = { "Продукты":"🛒", "Бытовая химия":"🧴", "Кафе":"☕", "Транспорт":"🚌", "Здоровье":"💊", "Другое":"📦" };
@@ -675,8 +675,10 @@ function viewMoney() {
   const byCat = {};
   list.forEach(e => byCat[e.cat] = (byCat[e.cat] || 0) + (+e.amount || 0));
   const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  // фильтр по категории (тап по строке категории в сводке)
+  const fc = ui.ecat, shown = fc ? list.filter(e => e.cat === fc) : list;
   const groups = {};
-  list.forEach(e => (groups[e.date] ||= []).push(e));
+  shown.forEach(e => (groups[e.date] ||= []).push(e));
   const dayLabel = s => {
     const t = today(), y = dstr(new Date(Date.now() - 864e5));
     return s === t ? "Сегодня" : s === y ? "Вчера" : parseD(s).toLocaleDateString("ru", { weekday: "short", day: "numeric", month: "long" });
@@ -690,10 +692,13 @@ function viewMoney() {
     ${ui.period === "range" ? `<div class="dates"><input class="inp" type="date" id="from" data-in="from" value="${ui.from}"><input class="inp" type="date" id="to" data-in="to" value="${ui.to}"></div>` : ""}
     <div class="summary">
       <div class="sub" style="margin:0">Потрачено</div><div class="big">${money(total)}</div>
-      ${cats.map(([c, s]) => `<div style="margin-top:10px"><div style="display:flex;justify-content:space-between"><span>${ECATS[c] || "🏷"} ${esc(c)}</span><span class="money">${money(s)}</span></div>
+      ${cats.map(([c, s]) => `<div data-a="ecat" data-c="${esc(c)}" style="margin-top:10px;cursor:pointer;${fc && fc !== c ? "opacity:.45" : ""}"><div style="display:flex;justify-content:space-between"><span>${ECATS[c] || "🏷"} ${esc(c)}</span><span class="money">${money(s)}</span></div>
         <div class="bar"><i style="width:${total ? s / total * 100 : 0}%"></i></div></div>`).join("")}
     </div>
-    ${list.length ? Object.entries(groups).map(([d, es]) => {
+    ${fc ? `<div class="section" id="ecat-head" style="scroll-margin-top:70px;text-transform:none;font-size:15px;color:var(--text)"><b>${ECATS[fc] || "🏷"} ${esc(fc)} · ${shown.length} ${plural(shown.length, "трата", "траты", "трат")} · <span class="money">${money(sumOf(shown))}</span></b>
+      <button data-a="ecat" data-c="">✕ Все</button></div>` : ""}
+    ${shown.length ? Object.entries(groups).map(([d, es]) => {
+      if (fc) return `<div class="section">${dayLabel(d)}<span>${money(sumOf(es))}</span></div><div class="card">${es.map(expenseRow).join("")}</div>`;
       const rs = receipts(d, es), many = rs.length > 1;
       return `<div class="section">${dayLabel(d)}<span>${money(sumOf(es))}
         ${rs[rs.length - 1].items.length ? `<button data-a="split" data-d="${d}" style="margin-left:10px">✂️ Новый чек</button>` : ""}</span></div>
@@ -701,7 +706,7 @@ function viewMoney() {
         ${r.split ? `<button data-a="splitDel" data-id="${r.split.id}" aria-label="Убрать разделитель">✕</button>` : ""}</div>` : ""}
       ${r.items.length ? `<div class="card">${[...r.items].reverse().map(expenseRow).join("")}</div>` : ""}`).join("")}`;
     }).join("")
-      : `<div class="empty"><div class="e">💸</div>За этот период трат нет</div>`}`;
+      : `<div class="empty"><div class="e">💸</div>${fc ? "В этой категории за период трат нет" : "За этот период трат нет"}</div>`}`;
 }
 
 // чеки дня: траты делятся разделителями по времени добавления; от старых к новым
@@ -1329,6 +1334,10 @@ const actions = {
     haptic("medium"); mutate("splitAdd", { id: uid(), date: d.d, t: Math.max(Date.now(), ...ts) });
   },
   splitDel: d => { haptic("light"); mutate("splitDel", d.id); },
+  ecat: d => {
+    ui.ecat = d.c && ui.ecat !== d.c ? d.c : null; haptic("sel"); render();
+    const h = $("#ecat-head"); if (h) h.scrollIntoView({ behavior: "smooth", block: "start" });
+  },
   period: d => { ui.period = d.p; ui.off = 0; haptic("sel"); render(); },
   off: d => { ui.off = Math.min(0, ui.off + +d.d); haptic("sel"); render(); },
 };
